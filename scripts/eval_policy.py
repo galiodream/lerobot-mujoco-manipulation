@@ -33,7 +33,7 @@ def _env_bool(name: str, default: bool) -> bool:
     return v.strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _make_env_fn(xml_path: str, seed: int, robot_profile=None):
+def _make_env_fn(xml_path: str, seed: int, robot_profile=None, cameras=None):
     def _fn():
         os.environ["MODEL_SIM_VIEWER"] = "0"  # worker always headless
         from robot_vla_mujoco.envs.mujoco_env import MujocoManipulationEnv
@@ -44,6 +44,7 @@ def _make_env_fn(xml_path: str, seed: int, robot_profile=None):
             seed=seed,
             initialize_viewer=False,
             robot_profile=robot_profile,
+            cameras=cameras,
         )
     return _fn
 
@@ -103,7 +104,7 @@ def main():
     vector_env = None
     if args.num_envs > 1:
         from robot_vla_mujoco.envs.vector_env import SyncVectorEnv
-        env_fns = [_make_env_fn(xml_path, args.seed + i, robot_profile) for i in range(args.num_envs)]
+        env_fns = [_make_env_fn(xml_path, args.seed + i, robot_profile, scene.get("cameras")) for i in range(args.num_envs)]
         vector_env = SyncVectorEnv(env_fns)
         print(f"  Created {args.num_envs} parallel envs")
 
@@ -122,6 +123,7 @@ def main():
             seed=args.seed,
             initialize_viewer=use_viewer,
             robot_profile=robot_profile,
+            cameras=scene.get("cameras"),
             success_config=scene.get("success_params"),
         )
 

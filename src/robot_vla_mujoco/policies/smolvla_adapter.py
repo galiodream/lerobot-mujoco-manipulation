@@ -28,6 +28,7 @@ class SmolVLAAdapter(PolicyAdapter):
         chunk_size: int = 10,
         n_action_steps: int = 5,
         dataset_stats: dict | None = None,
+        camera_mapping: dict | None = None,
     ):
         if not _HAS_SMOLVLA:
             raise ImportError("lerobot SmolVLA not available. Install with: pip install lerobot")
@@ -56,6 +57,8 @@ class SmolVLAAdapter(PolicyAdapter):
             transforms.ToTensor(),
         ])
 
+        self._camera_mapping = camera_mapping
+
         self._task = ""
 
     def reset(self, task: str) -> None:
@@ -64,7 +67,8 @@ class SmolVLAAdapter(PolicyAdapter):
 
     def predict_action_trajectory(self, observation: dict[str, Any]) -> np.ndarray:
         import torch
-        from PIL import Image
+
+        from robot_vla_mujoco.policies.base import build_policy_image_batch
 
         state = observation.get("observation.state")
         if state is None:
@@ -72,31 +76,18 @@ class SmolVLAAdapter(PolicyAdapter):
         elif state.shape[-1] > self._policy.config.input_features["observation.state"].shape[0]:
             state = state[..., :self._policy.config.input_features["observation.state"].shape[0]]
 
-        front_img = observation.get("observation.images.front")
-        wrist_img = observation.get("observation.images.wrist")
         task = observation.get("task", self._task)
-
-        # Convert images to PIL if needed
-        if front_img is not None:
-            if isinstance(front_img, np.ndarray):
-                front_img = Image.fromarray(front_img)
-            front_img = front_img.resize((self._image_size, self._image_size))
-            front_tensor = self._img_transform(front_img)
-        else:
-            front_tensor = torch.zeros(3, self._image_size, self._image_size)
-
-        if wrist_img is not None:
-            if isinstance(wrist_img, np.ndarray):
-                wrist_img = Image.fromarray(wrist_img)
-            wrist_img = wrist_img.resize((self._image_size, self._image_size))
-            wrist_tensor = self._img_transform(wrist_img)
-        else:
-            wrist_tensor = torch.zeros(3, self._image_size, self._image_size)
 
         batch = {
             "observation.state": torch.from_numpy(np.asarray(state, dtype=np.float32)).unsqueeze(0).to(self._device),
-            "observation.image": front_tensor.unsqueeze(0).to(self._device),
-            "observation.wrist_image": wrist_tensor.unsqueeze(0).to(self._device),
+            **build_policy_image_batch(
+                self._policy,
+                observation,
+                image_size=self._image_size,
+                img_transform=self._img_transform,
+                device=self._device,
+                camera_mapping=self._camera_mapping,
+            ),
             "task": [task],
         }
 

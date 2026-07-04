@@ -17,6 +17,8 @@ from typing import Any
 
 import numpy as np
 
+from robot_vla_mujoco.common.types import normalize_cameras
+
 
 def _make_config_hash(env_config: dict | None = None) -> str:
     raw = json.dumps(env_config or {}, sort_keys=True)
@@ -24,33 +26,35 @@ def _make_config_hash(env_config: dict | None = None) -> str:
 
 
 def build_lerobot_features(
-    front_shape: tuple[int, int, int] = (256, 256, 3),
-    wrist_shape: tuple[int, int, int] = (256, 256, 3),
+    cameras: list | None = None,
     state_dim: int = 7,
     action_dim: int = 7,
 ) -> dict:
-    return {
-        "observation.images.front": {
+    """Build the LeRobot ``features`` dict from a camera set.
+
+    Image features are generated dynamically from ``cameras`` (default front +
+    wrist), so the schema follows the configured camera set rather than
+    hard-coded names.
+    """
+    cam_specs = normalize_cameras(cameras)
+    features: dict = {}
+    for cam in cam_specs:
+        features[f"observation.images.{cam.name}"] = {
             "dtype": "image",
-            "shape": list(front_shape),
+            "shape": [cam.height, cam.width, 3],
             "names": ["height", "width", "channels"],
-        },
-        "observation.images.wrist": {
-            "dtype": "image",
-            "shape": list(wrist_shape),
-            "names": ["height", "width", "channels"],
-        },
-        "observation.state": {
-            "dtype": "float32",
-            "shape": (state_dim,),
-            "names": ["state"],
-        },
-        "action": {
-            "dtype": "float32",
-            "shape": (action_dim,),
-            "names": ["action"],
-        },
+        }
+    features["observation.state"] = {
+        "dtype": "float32",
+        "shape": (state_dim,),
+        "names": ["state"],
     }
+    features["action"] = {
+        "dtype": "float32",
+        "shape": (action_dim,),
+        "names": ["action"],
+    }
+    return features
 
 
 def ensure_dataset(
@@ -58,6 +62,7 @@ def ensure_dataset(
     root: str | Path,
     fps: int = 20,
     features: dict | None = None,
+    cameras: list | None = None,
 ) -> Any:
     """Create or open a LeRobot dataset. Returns a LeRobotDataset instance."""
     import shutil
@@ -79,7 +84,7 @@ def ensure_dataset(
         shutil.rmtree(root)
 
     if features is None:
-        features = build_lerobot_features()
+        features = build_lerobot_features(cameras=cameras)
 
     dataset = LeRobotDataset.create(
         repo_id=repo_id,
@@ -96,12 +101,30 @@ def write_episode_metadata(
     episode_index: int,
     metadata: dict[str, Any],
 ) -> None:
-    """Write episode-level metadata to the dataset's meta directory."""
+    """Merge episode-level metadata into ``meta/episodes.jsonl``.
+
+    LeRobot already wrote a row for this episode (containing ``length`` and
+    ``tasks``). We merge our extra fields (success, seed, ...) into that row
+    instead of appending a new one — appending a second row with the same
+    ``episode_index`` would shadow ``length`` and break ``LeRobotDataset``
+    loading (KeyError: 'length').
+    """
     meta_path = Path(dataset.root) / "meta" / "episodes.jsonl"
-    record = {"episode_index": episode_index, **metadata}
     meta_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(meta_path, "a") as f:
-        f.write(json.dumps(record) + "\n")
+    rows: list[dict] = []
+    if meta_path.exists():
+        rows = [json.loads(line) for line in meta_path.read_text().splitlines() if line.strip()]
+    merged = False
+    for row in rows:
+        if row.get("episode_index") == episode_index:
+            row.update(metadata)
+            merged = True
+            break
+    if not merged:
+        rows.append({"episode_index": episode_index, **metadata})
+    with open(meta_path, "w") as f:
+        for row in rows:
+            f.write(json.dumps(row) + "\n")
 
 
 class DatasetCollector:
@@ -114,11 +137,15 @@ class DatasetCollector:
         fps: int = 20,
         features: dict | None = None,
         env_config: dict | None = None,
+        cameras: list | None = None,
     ):
         self._repo_id = repo_id
         self._root = Path(root)
         self._fps = fps
-        self._dataset = ensure_dataset(repo_id=repo_id, root=root, fps=fps, features=features)
+        self._cameras = normalize_cameras(cameras)
+        self._dataset = ensure_dataset(
+            repo_id=repo_id, root=root, fps=fps, features=features, cameras=self._cameras
+        )
         self._env_config = env_config
         self._config_hash = _make_config_hash(env_config)
 
@@ -134,24 +161,19 @@ class DatasetCollector:
     def add_frame(self, obs: dict, action: np.ndarray) -> None:
         import cv2
 
-        timestamp = time.time() - self._t_start
-
-        front = obs.get("observation.images.front")
-        wrist = obs.get("observation.images.wrist")
-
-        # Resize images to 256x256 LeRobot format
-        target_size = (256, 256)
-        if front is not None and front.shape[:2] != target_size:
-            front = cv2.resize(front, target_size, interpolation=cv2.INTER_AREA)
-        if wrist is not None and wrist.shape[:2] != target_size:
-            wrist = cv2.resize(wrist, target_size, interpolation=cv2.INTER_AREA)
-
-        frame = {
-            "observation.images.front": front,
-            "observation.images.wrist": wrist,
+        frame: dict[str, Any] = {
             "observation.state": obs.get("observation.state"),
             "action": action.astype(np.float32),
         }
+        # Pull every configured camera from the obs dict (keys are
+        # observation.images.<name>) and resize to that camera's target size.
+        for cam in self._cameras:
+            key = f"observation.images.{cam.name}"
+            img = obs.get(key)
+            if img is not None and tuple(img.shape[:2]) != (cam.height, cam.width):
+                img = cv2.resize(img, (cam.width, cam.height), interpolation=cv2.INTER_AREA)
+            frame[key] = img
+
         self._dataset.add_frame(frame, task=self._task)
         self._frames.append(frame)
 

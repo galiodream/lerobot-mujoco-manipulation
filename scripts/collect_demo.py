@@ -86,6 +86,7 @@ def main():
         seed=args.seed,
         initialize_viewer=use_viewer,
         robot_profile=robot_profile,
+        cameras=scene.get("cameras"),
         success_config=scene.get("success_params"),
     )
     print("Environment setup complete.")
@@ -94,6 +95,7 @@ def main():
         repo_id=dataset_name,
         root=dataset_root,
         fps=args.fps,
+        cameras=scene.get("cameras"),
     )
 
     if use_viewer:

@@ -69,6 +69,7 @@ def main():
         camera_width=args.camera_width,
         camera_height=args.camera_height,
         robot_profile=scene["robot_profile"],
+        cameras=scene.get("cameras"),
         success_config=scene.get("success_params"),
     )
 

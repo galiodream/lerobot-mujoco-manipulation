@@ -5,6 +5,64 @@ from typing import Any
 import numpy as np
 
 
+# Maps a checkpoint's expected image feature key -> env camera name.
+# pi0 / smolvla checkpoints trained on the LeRobot default naming expect the
+# singular keys "observation.image" / "observation.wrist_image", while this
+# project's env produces "observation.images.front" / ".wrist".
+DEFAULT_CAM_MAPPING: dict[str, str] = {
+    "observation.image": "front",
+    "observation.wrist_image": "wrist",
+}
+
+
+def _image_to_tensor(img, image_size: int, img_transform):
+    import torch
+    from PIL import Image
+
+    if img is None:
+        return torch.zeros(3, image_size, image_size)
+    if isinstance(img, np.ndarray):
+        img = Image.fromarray(img)
+    img = img.resize((image_size, image_size))
+    return img_transform(img)
+
+
+def build_policy_image_batch(
+    policy,
+    observation: dict[str, Any],
+    image_size: int,
+    img_transform,
+    device: str,
+    camera_mapping: dict[str, str] | None = None,
+) -> dict:
+    """Build the image portion of a policy batch from the checkpoint's expected
+    image features.
+
+    Iterates ``policy.config.image_features`` (the keys the checkpoint was
+    trained with). For each key, looks up the env camera name via
+    ``camera_mapping`` (default ``DEFAULT_CAM_MAPPING``), reads
+    ``observation.images.<cam>`` (falling back to the checkpoint key itself for
+    legacy obs), and packs a ``(1, 3, H, W)`` tensor. Missing images fall back
+    to zeros.
+
+    Returns ``dict[checkpoint_key -> tensor]`` so batch keys always match the
+    checkpoint regardless of how many cameras it expects or how they are named.
+    """
+    import torch
+
+    mapping = camera_mapping if camera_mapping is not None else dict(DEFAULT_CAM_MAPPING)
+    image_features = getattr(policy.config, "image_features", {}) or {}
+    batch: dict = {}
+    for ckpt_key in image_features:
+        cam_name = mapping.get(ckpt_key)
+        img = observation.get(f"observation.images.{cam_name}") if cam_name else None
+        if img is None:
+            img = observation.get(ckpt_key)  # legacy singular key carried in obs
+        tensor = _image_to_tensor(img, image_size, img_transform)
+        batch[ckpt_key] = tensor.unsqueeze(0).to(device)
+    return batch
+
+
 class PolicyAdapter:
     """Unified policy interface.
 

@@ -11,6 +11,8 @@ import copy
 import glfw
 import mujoco
 
+from robot_vla_mujoco.common.types import normalize_cameras
+
 # Default robot profiles
 _ROBOT_PROFILES = {
     "omy": {
@@ -83,7 +85,8 @@ class SimpleEnv2:
                  state_type='joint_angle',
                  seed=None,
                  initialize_viewer=True,
-                 robot_profile=None):
+                 robot_profile=None,
+                 cameras=None):
         """
         args:
             xml_path: str, path to the xml file
@@ -114,6 +117,10 @@ class SimpleEnv2:
         self._n_gripper_actuators = self._rp["n_gripper_actuators"]
         self._gripper_open_val = self._rp["gripper_open_val"]
         self._gripper_close_val = self._rp["gripper_close_val"]
+
+        # Camera set is the single source of truth shared with the dataset writer
+        # and policy adapter; nothing here hard-codes "front"/"wrist".
+        self._cameras = normalize_cameras(cameras)
 
         print("[SimpleEnv2] Loading MuJoCo model...")
         # Load the xml file (verbose=False to suppress model info printout)
@@ -329,42 +336,38 @@ class SimpleEnv2:
         self.env.step(self.q, nstep=nstep)
 
     def grab_image(self, include_side=False):
-        '''
-        grab images from the environment
-        returns:
-            rgb_agent: np.array, rgb image from the agent's view
-            rgb_ego: np.array, rgb image from the egocentric
-        '''
-        if getattr(self, 'offscreen_renderer', None) is not None:
-            self.rgb_agent = self.get_fixed_cam_rgb_offscreen(cam_name='agentview')
-            self.rgb_ego = self.get_fixed_cam_rgb_offscreen(cam_name='egocentric')
-        else:
-            self.rgb_agent = self.env.get_fixed_cam_rgb(
-                cam_name='agentview')
-            self.rgb_ego = self.env.get_fixed_cam_rgb(
-                cam_name='egocentric')
-        self.rgb_agent_view = add_title_to_img(self.rgb_agent,text='Agent View',shape=(640,480))
-        self.rgb_egocentric_view = add_title_to_img(self.rgb_ego,text='Egocentric View',shape=(640,480))
-        # self.rgb_top = self.env.get_fixed_cam_rgbd_pcd(
-        #     cam_name='topview')
-        if include_side:
-            if getattr(self, 'offscreen_renderer', None) is not None:
-                self.rgb_side = self.get_fixed_cam_rgb_offscreen(cam_name='sideview')
-            else:
-                self.rgb_side = self.env.get_fixed_cam_rgb(
-                    cam_name='sideview')
-            self.rgb_side_view = add_title_to_img(self.rgb_side,text='Side View',shape=(640,480))
-        return self.rgb_agent, self.rgb_ego
+        """Grab images and build viewer overlays.
 
-    def grab_image_fast(self):
-        """Grab raw camera images without overlay processing (for policy input)."""
-        if getattr(self, 'offscreen_renderer', None) is not None:
-            rgb_agent = self.get_fixed_cam_rgb_offscreen(cam_name='agentview')
-            rgb_ego = self.get_fixed_cam_rgb_offscreen(cam_name='egocentric')
-            return rgb_agent, rgb_ego
-        rgb_agent = self.env.get_fixed_cam_rgb(cam_name='agentview')
-        rgb_ego = self.env.get_fixed_cam_rgb(cam_name='egocentric')
-        return rgb_agent, rgb_ego
+        Returns the dict from ``grab_image_fast`` (name -> rgb). Also sets the
+        legacy ``rgb_*_view`` attributes consumed by ``render()`` for the cameras
+        named front/wrist/side (if present in the configured camera set).
+        """
+        images = self.grab_image_fast()
+        if "front" in images:
+            self.rgb_agent = images["front"]
+            self.rgb_agent_view = add_title_to_img(self.rgb_agent, text='Agent View', shape=(640, 480))
+        if "wrist" in images:
+            self.rgb_ego = images["wrist"]
+            self.rgb_egocentric_view = add_title_to_img(self.rgb_ego, text='Egocentric View', shape=(640, 480))
+        if include_side and "side" in images:
+            self.rgb_side = images["side"]
+            self.rgb_side_view = add_title_to_img(self.rgb_side, text='Side View', shape=(640, 480))
+        return images
+
+    def grab_image_fast(self) -> dict:
+        """Grab raw camera images keyed by camera name (no overlay processing).
+
+        Iterates ``self._cameras`` so the camera set is config-driven; returns a
+        dict mapping camera name -> rgb ndarray. Uses the offscreen renderer when
+        available, otherwise on-screen rendering.
+        """
+        images: dict = {}
+        for cam in self._cameras:
+            if getattr(self, 'offscreen_renderer', None) is not None:
+                images[cam.name] = self.get_fixed_cam_rgb_offscreen(cam_name=cam.mujoco_cam)
+            else:
+                images[cam.name] = self.env.get_fixed_cam_rgb(cam_name=cam.mujoco_cam)
+        return images
         
 
     def render(self, teleop=False, idx = 0, fast=False, show_side_view=False):

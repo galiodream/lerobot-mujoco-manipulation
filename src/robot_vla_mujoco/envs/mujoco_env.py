@@ -15,6 +15,7 @@ import mujoco
 import numpy as np
 
 from robot_vla_mujoco.common.seed import set_seed
+from robot_vla_mujoco.common.types import Observation, normalize_cameras
 from robot_vla_mujoco.envs.success_conditions import (
     SUCCESS_CONDITION_REGISTRY,
 )
@@ -39,6 +40,7 @@ class MujocoManipulationEnv:
         camera_height: int = 480,
         success_config: dict | None = None,
         robot_profile: str | dict | None = None,
+        cameras: list | None = None,
     ):
         if initialize_viewer is None:
             initialize_viewer = _env_bool("MODEL_SIM_VIEWER", True)
@@ -51,6 +53,11 @@ class MujocoManipulationEnv:
         self._robot_profile = robot_profile
         self._success_config = success_config or {}
 
+        # Camera set: single source of truth (drives grab_image_fast, dataset
+        # features and the policy batch). Default = front + wrist (legacy-safe).
+        self._cameras = normalize_cameras(cameras)
+        self.camera_names = [c.name for c in self._cameras]
+
         self._env = SimpleEnv2(
             xml_path=xml_path,
             action_type=action_type,
@@ -58,6 +65,7 @@ class MujocoManipulationEnv:
             seed=seed,
             initialize_viewer=initialize_viewer,
             robot_profile=robot_profile,
+            cameras=self._cameras,
         )
 
         if not initialize_viewer:
@@ -129,18 +137,17 @@ class MujocoManipulationEnv:
         state = self._env.get_joint_state()
         images: dict[str, np.ndarray] = {}
         try:
-            rgb_agent, rgb_ego = self._env.grab_image_fast()
-            images["front"] = rgb_agent
-            images["wrist"] = rgb_ego
+            images = self._env.grab_image_fast()
         except Exception:
             pass
 
-        return {
-            "observation.images.front": images.get("front"),
-            "observation.images.wrist": images.get("wrist"),
-            "observation.state": state,
-            "task": getattr(self._env, "instruction", ""),
-        }
+        # Observation.to_dict derives "observation.images.<name>" dynamically from
+        # the configured camera set, so no camera name is hard-coded here.
+        return Observation(
+            images=images,
+            state=state,
+            task=getattr(self._env, "instruction", ""),
+        ).to_dict()
 
     def is_success(self) -> bool:
         return self._success_condition.is_success()
@@ -192,6 +199,10 @@ SCENE_REGISTRY = {
         "dataset_name": "omy_pick_place",
         "dataset_root": "data/lerobot/omy_pick_place",
         "task": "pick up the mug and place it on the plate",
+        "cameras": [
+            {"name": "front", "mujoco_cam": "agentview", "width": 256, "height": 256},
+            {"name": "wrist", "mujoco_cam": "egocentric", "width": 256, "height": 256},
+        ],
     },
     "ur3e_ag95_pick_place": {
         "scene_xml": "assets/mujoco/tasks/pick_place_mug_ur3e.xml",
@@ -199,6 +210,10 @@ SCENE_REGISTRY = {
         "dataset_name": "ur3e_ag95_pick_place",
         "dataset_root": "data/lerobot/ur3e_ag95_pick_place",
         "task": "pick up the mug and place it on the plate",
+        "cameras": [
+            {"name": "front", "mujoco_cam": "agentview", "width": 256, "height": 256},
+            {"name": "wrist", "mujoco_cam": "egocentric", "width": 256, "height": 256},
+        ],
         "success_params": {
             "gripper_joint": "fingers_actuator",
         },
